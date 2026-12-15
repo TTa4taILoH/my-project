@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/TTa4taILoH/my-project/backend/internal/config"
 	"github.com/TTa4taILoH/my-project/backend/internal/db"
+	"github.com/TTa4taILoH/my-project/backend/internal/db/sqlcgen"
 	"github.com/TTa4taILoH/my-project/backend/internal/handler"
 	"github.com/TTa4taILoH/my-project/backend/internal/storage"
 	"log"
@@ -30,7 +31,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("minio connection: %v", err)
 	}
-	h := &handler.Handler{DB: pool, JWTSecret: cfg.JWTSecret, Files: files, MaxUpload: cfg.MaxUploadMB * 1024 * 1024}
+	h := &handler.Handler{
+		DB:        pool,
+		Queries:   sqlcgen.New(pool),
+		JWTSecret: cfg.JWTSecret,
+		Files:     files,
+		MaxUpload: cfg.MaxUploadMB * 1024 * 1024,
+	}
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: h.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		log.Printf("API listening on :%s", cfg.Port)

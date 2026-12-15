@@ -4,24 +4,27 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-	"log"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/TTa4taILoH/my-project/backend/internal/db/sqlcgen"
 	"github.com/TTa4taILoH/my-project/backend/internal/middleware"
 	"github.com/TTa4taILoH/my-project/backend/internal/storage"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Handler struct {
 	DB        *pgxpool.Pool
+	Queries   *sqlcgen.Queries
 	JWTSecret string
 	Files     *storage.Store
 	MaxUpload int64
@@ -144,12 +147,25 @@ func (h *Handler) CreateProduct(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "title (2-160 chars), non-negative price and category_id are required"})
 		return
 	}
-	var id int64
-	err := h.DB.QueryRow(c, `INSERT INTO products(title,description,price,category_id,seller_id) VALUES($1,$2,$3,$4,$5) RETURNING id`, strings.TrimSpace(p.Title), p.Description, p.Price, p.CategoryID, userID(c)).Scan(&id)
+
+	price := pgtype.Numeric{}
+	if err := price.Scan(strconv.FormatFloat(p.Price, 'f', 2, 64)); err != nil {
+		c.JSON(400, gin.H{"error": "invalid price"})
+		return
+	}
+
+	id, err := h.Queries.CreateProduct(c, sqlcgen.CreateProductParams{
+		Title:       strings.TrimSpace(p.Title),
+		Description: p.Description,
+		Price:       price,
+		CategoryID:  p.CategoryID,
+		SellerID:    userID(c),
+	})
 	if err != nil {
 		c.JSON(400, gin.H{"error": "could not create product; check category_id"})
 		return
 	}
+
 	c.JSON(201, gin.H{"id": id, "message": "product created"})
 }
 func (h *Handler) UpdateProduct(c *gin.Context) {
@@ -384,13 +400,13 @@ func (h *Handler) UploadImage(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "could not save image metadata"})
 		return
 	}
-url, urlErr := h.Files.URL(ctx, key)
-if urlErr != nil {
-        log.Printf("could not generate image URL: %v", urlErr)
-        c.JSON(500, gin.H{"error": "could not generate image URL"})
-        return
-}
-c.JSON(201, gin.H{"id": imageID, "url": url})
+	url, urlErr := h.Files.URL(ctx, key)
+	if urlErr != nil {
+		log.Printf("could not generate image URL: %v", urlErr)
+		c.JSON(500, gin.H{"error": "could not generate image URL"})
+		return
+	}
+	c.JSON(201, gin.H{"id": imageID, "url": url})
 }
 func (h *Handler) DeleteImage(c *gin.Context) {
 	pid, e1 := strconv.ParseInt(c.Param("id"), 10, 64)
