@@ -1,0 +1,12 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    schema: "backend/migrations/000001_init.up.sql"
+    queries: "backend/queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "backend/internal/db/sqlcgen"
+        sql_package: "pgx/v5"
+        emit_json_tags: true
+        emit_interface: true

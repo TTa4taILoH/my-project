@@ -1,1 +1,110 @@
-# my-project
+# Marketplace API (Go)
+
+Backend небольшого маркетплейса: Go + Gin, PostgreSQL, MinIO, JWT. В проекте есть Docker Compose, SQL-миграции, параметризованные SQL-запросы и конфигурация sqlc.
+
+## Возможности
+
+- Регистрация по email и паролю (bcrypt), вход и JWT на 24 часа.
+- `GET /api/v1/users/me` — текущий пользователь.
+- Публичный каталог: поиск по части названия без учёта регистра, фильтр категории и диапазона цен, пагинация.
+- Создание, изменение и удаление только собственных товаров.
+- Категории каталога.
+- Загрузка нескольких изображений товара в MinIO (JPG/JPEG, PNG, WEBP; ограничение по умолчанию 5 МБ на файл).
+- Метаданные изображений в PostgreSQL, удаление изображений при удалении товара.
+- Health endpoint, таймауты HTTP и операций с хранилищем.
+
+## Запуск через Docker Compose
+
+1. Установите Docker Desktop (Windows/macOS) или Docker Engine + Compose (Linux).
+2. В корне проекта скопируйте `.env.example` в `.env`.
+3. Для локального запуска через Compose значения из примера подходят. Для реального размещения обязательно замените `JWT_SECRET` и пароли MinIO/PostgreSQL.
+4. Выполните:
+
+```bash
+docker compose up --build
+```
+
+API: http://localhost:8080/health  
+MinIO Console: http://localhost:9001 (логин `minioadmin`, пароль `minioadmin123`).  
+PostgreSQL: localhost:5432, база/пользователь/пароль `marketplace`.
+
+Остановка: `docker compose down`. С удалением данных: `docker compose down -v`.
+
+## Миграции
+
+При запуске Compose сервис `migrate` автоматически применяет `backend/migrations`. Для ручного применения установленным `migrate`:
+
+```bash
+migrate -path backend/migrations -database 'postgres://marketplace:marketplace@localhost:5432/marketplace?sslmode=disable' up
+```
+
+## API
+
+Все JSON-запросы отправляйте с `Content-Type: application/json`. Для защищённых маршрутов добавляйте `Authorization: Bearer <JWT>`.
+
+| Метод | Маршрут | Доступ | Назначение |
+|---|---|---|---|
+| GET | `/health` | публичный | Проверка состояния |
+| POST | `/api/v1/auth/register` | публичный | Регистрация: `{"email":"user@example.com","password":"password123"}` |
+| POST | `/api/v1/auth/login` | публичный | Вход, возвращает JWT |
+| GET | `/api/v1/users/me` | JWT | Текущий пользователь |
+| GET | `/api/v1/categories` | публичный | Категории |
+| GET | `/api/v1/products?q=phone&category_id=1&min_price=100&max_price=500&limit=20&offset=0` | публичный | Поиск и фильтры |
+| GET | `/api/v1/products/:id` | публичный | Карточка товара и изображения |
+| POST | `/api/v1/products` | JWT | Создание товара |
+| PUT | `/api/v1/products/:id` | JWT, владелец | Изменение товара |
+| DELETE | `/api/v1/products/:id` | JWT, владелец | Удаление товара и его фото |
+| POST | `/api/v1/products/:id/images` | JWT, владелец | Загрузка `multipart/form-data`, поле `image` |
+| DELETE | `/api/v1/products/:id/images/:imageID` | JWT, владелец | Удаление фото |
+
+Пример создания товара:
+
+```json
+{
+  "title": "Смартфон",
+  "description": "В хорошем состоянии",
+  "price": 25000,
+  "category_id": 1
+}
+```
+
+## Локальная разработка без Docker
+
+Нужны Go 1.23+, PostgreSQL и MinIO. Скопируйте `.env.example` в `.env`, измените адреса сервисов на `localhost`, экспортируйте переменные окружения и примените миграции. Затем:
+
+```bash
+cd backend
+go mod tidy
+go run ./cmd/api
+```
+
+## sqlc
+
+SQL-запросы для генерации расположены в `backend/queries`, конфигурация — `sqlc.yaml`. Сгенерировать типизированный слой можно командой `sqlc generate` (нужен установленный sqlc). Основной HTTP-сервис использует pgx напрямую и параметризованные запросы.
+
+## Структура
+
+```text
+backend/
+  cmd/api/                 точка входа
+  internal/config/         конфигурация через переменные окружения
+  internal/db/             подключение к PostgreSQL
+  internal/handler/        HTTP-маршруты и обработчики
+  internal/middleware/     JWT middleware
+  internal/model/          модели
+  internal/storage/        MinIO
+  migrations/              SQL up/down
+  queries/                 запросы для sqlc
+```
+
+## Тесты и дальнейшее развитие
+
+Запуск тестов: `cd backend && go test ./...`. Следующий обязательный этап перед сдачей — добавить integration-тесты с тестовой PostgreSQL/MinIO и unit-тесты бизнес-логики; в текущей версии тестовый каркас ещё не заменяет полный набор проверок из задания. Также можно добавить refresh tokens, Swagger/OpenAPI, frontend и CI.
+
+## Безопасность и ограничения
+
+- Пароли хранятся только в виде bcrypt-хеша.
+- SQL выполняется через параметры pgx, пользовательский ввод не конкатенируется в SQL.
+- Изменять и удалять товары/фото может только владелец.
+- JWT secret и подключения задаются окружением.
+- Для production нужно включить TLS, заменить тестовые секреты, ограничить доступ к MinIO/PostgreSQL и настроить постоянные резервные копии.
