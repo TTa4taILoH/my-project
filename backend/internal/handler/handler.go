@@ -3,10 +3,13 @@ package handler
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"log"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -190,6 +193,17 @@ func (h *Handler) DeleteProduct(c *gin.Context) {
 		}
 	}
 	rows.Close()
+	// Remove objects before cascading their metadata. If MinIO is unavailable,
+	// abort and leave the product plus image keys in PostgreSQL for a retry.
+	for _, k := range keys {
+		ctx, cancel := context.WithTimeout(c, 5*time.Second)
+		deleteErr := h.Files.Delete(ctx, k)
+		cancel()
+		if deleteErr != nil {
+			c.JSON(502, gin.H{"error": "could not delete product images from object storage; product was preserved"})
+			return
+		}
+	}
 	tag, err := h.DB.Exec(c, `DELETE FROM products WHERE id=$1 AND seller_id=$2`, id, userID(c))
 	if err != nil {
 		c.JSON(500, gin.H{"error": "could not delete product"})
@@ -198,11 +212,6 @@ func (h *Handler) DeleteProduct(c *gin.Context) {
 	if tag.RowsAffected() == 0 {
 		c.JSON(404, gin.H{"error": "product not found or not owned by user"})
 		return
-	}
-	for _, k := range keys {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = h.Files.Delete(ctx, k)
-		cancel()
 	}
 	c.JSON(200, gin.H{"message": "product deleted"})
 }
@@ -244,6 +253,10 @@ func (h *Handler) ListProducts(c *gin.Context) {
 			return
 		}
 		maxPrice = v
+	}
+	if minPrice != nil && maxPrice != nil && minPrice.(float64) > maxPrice.(float64) {
+		c.JSON(400, gin.H{"error": "min_price cannot be greater than max_price"})
+		return
 	}
 	rows, err := h.DB.Query(c, `SELECT p.id,p.title,p.description,p.price,p.category_id,c.name,p.seller_id,p.created_at FROM products p JOIN categories c ON c.id=p.category_id WHERE ($1='' OR p.title ILIKE '%'||$1||'%') AND ($2::bigint IS NULL OR p.category_id=$2) AND ($3::numeric IS NULL OR p.price >= $3) AND ($4::numeric IS NULL OR p.price <= $4) ORDER BY p.created_at DESC LIMIT $5 OFFSET $6`, q, category, minPrice, maxPrice, limit, offset)
 	if err != nil {
@@ -332,6 +345,31 @@ func (h *Handler) UploadImage(c *gin.Context) {
 		return
 	}
 	defer file.Close()
+
+	// Do not trust the client-provided filename or Content-Type. Inspect the
+	// actual file signature and require it to match the allowed extension.
+	header := make([]byte, 512)
+	n, readErr := io.ReadFull(file, header)
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		c.JSON(400, gin.H{"error": "cannot inspect uploaded image"})
+		return
+	}
+	detectedType := http.DetectContentType(header[:n])
+	if detectedType != contentType {
+		c.JSON(400, gin.H{"error": "file content does not match an allowed image type"})
+		return
+	}
+	if seeker, ok := file.(interface {
+		Seek(int64, int) (int64, error)
+	}); ok {
+		if _, err := seeker.Seek(0, 0); err != nil {
+			c.JSON(400, gin.H{"error": "cannot rewind uploaded image"})
+			return
+		}
+	} else {
+		c.JSON(400, gin.H{"error": "uploaded image cannot be processed"})
+		return
+	}
 	key := storage.Key(id, fmt.Sprintf("%d%s", time.Now().UnixNano(), ext))
 	ctx, cancel := context.WithTimeout(c, 30*time.Second)
 	defer cancel()
@@ -346,8 +384,13 @@ func (h *Handler) UploadImage(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "could not save image metadata"})
 		return
 	}
-	url, _ := h.Files.URL(ctx, key)
-	c.JSON(201, gin.H{"id": imageID, "url": url})
+url, urlErr := h.Files.URL(ctx, key)
+if urlErr != nil {
+        log.Printf("could not generate image URL: %v", urlErr)
+        c.JSON(500, gin.H{"error": "could not generate image URL"})
+        return
+}
+c.JSON(201, gin.H{"id": imageID, "url": url})
 }
 func (h *Handler) DeleteImage(c *gin.Context) {
 	pid, e1 := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -362,14 +405,16 @@ func (h *Handler) DeleteImage(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "image not found or not owned by user"})
 		return
 	}
-	if _, err = h.DB.Exec(c, `DELETE FROM product_images WHERE id=$1`, iid); err != nil {
-		c.JSON(500, gin.H{"error": "could not delete image metadata"})
-		return
-	}
+	// Keep metadata intact if object storage is unavailable. This makes a
+	// failed MinIO deletion retryable instead of losing the only object key.
 	ctx, cancel := context.WithTimeout(c, 10*time.Second)
 	defer cancel()
 	if err = h.Files.Delete(ctx, key); err != nil {
-		c.JSON(502, gin.H{"error": "metadata deleted but object storage deletion failed"})
+		c.JSON(502, gin.H{"error": "object storage deletion failed; image metadata was preserved"})
+		return
+	}
+	if _, err = h.DB.Exec(c, `DELETE FROM product_images WHERE id=$1`, iid); err != nil {
+		c.JSON(500, gin.H{"error": "image object deleted but metadata cleanup failed"})
 		return
 	}
 	c.JSON(200, gin.H{"message": "image deleted"})

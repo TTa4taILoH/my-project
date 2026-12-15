@@ -26,7 +26,7 @@ func main() {
 		log.Fatalf("database connection: %v", err)
 	}
 	defer pool.Close()
-	files, err := storage.New(cfg.MinioEndpoint, cfg.MinioAccessKey, cfg.MinioSecretKey, cfg.MinioBucket, cfg.MinioUseSSL)
+	files, err := storage.New(cfg.MinioEndpoint, cfg.MinioPublicEndpoint, cfg.MinioAccessKey, cfg.MinioSecretKey, cfg.MinioBucket, cfg.MinioUseSSL)
 	if err != nil {
 		log.Fatalf("minio connection: %v", err)
 	}

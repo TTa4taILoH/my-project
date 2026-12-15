@@ -1,0 +1,27 @@
+.env
+.env.*.local
+*.log
+.DS_Store
+.idea/
+.vscode/
+backend/bin/
+backend/internal/db/sqlcgen/
+
+# Uploaded images and files
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.bmp
+*.svg
+
+# Build artifacts
+*.exe
+*.test
+*.out
+dist/
+tmp/
+
+# IDE and OS files
+Thumbs.db

@@ -24,7 +24,9 @@ CREATE TABLE product_images (
  content_type TEXT NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX products_title_lower_idx ON products (lower(title));
+-- Trigram index accelerates case-insensitive substring searches (ILIKE '%term%').
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX products_title_trgm_idx ON products USING gin (title gin_trgm_ops);
 CREATE INDEX products_category_idx ON products(category_id);
 CREATE INDEX products_price_idx ON products(price);
 CREATE INDEX products_created_idx ON products(created_at DESC);
